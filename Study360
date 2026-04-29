@@ -1,0 +1,1066 @@
+src/App.jsx
+import { useState, useEffect, useRef } from "react";
+
+const COLORS = {
+  bg: "#0a0e1a", card: "#111827", cardBorder: "#1e293b",
+  accent: "#f59e0b", accentGlow: "#f59e0b22",
+  green: "#10b981", greenDim: "#052e16",
+  blue: "#3b82f6", blueDim: "#0c1a3a",
+  purple: "#8b5cf6", purpleDim: "#1e1030",
+  red: "#ef4444", redDim: "#2d1515",
+  text: "#f1f5f9", muted: "#64748b", surface: "#1e293b",
+};
+
+const XP_PER_CORRECT = 20;
+const XP_PER_SESSION = 80;
+const LEVEL_XP = 300;
+
+const BADGE_DEFS = [
+  { icon: "🔥", label: "3-Day Streak",   check: u => u.streak >= 3 },
+  { icon: "⚡", label: "Speed Reader",   check: u => u.sessions >= 5 },
+  { icon: "🧠", label: "Quiz Master",    check: u => u.quizCorrect >= 30 },
+  { icon: "🤝", label: "Sprint Buddy",   check: u => u.sprints >= 1 },
+  { icon: "📖", label: "10 Sessions",    check: u => u.sessions >= 10 },
+  { icon: "🏆", label: "Champion",       check: u => u.xp >= 1000 },
+  { icon: "🌟", label: "Perfect Score",  check: u => u.perfectQuizzes >= 1 },
+  { icon: "💬", label: "AI Explorer",    check: u => u.aiAsks >= 5 },
+  { icon: "📝", label: "Note Taker",     check: u => (u.highlights||[]).length >= 10 },
+  { icon: "🎯", label: "Focus Master",   check: u => u.focusSessions >= 3 },
+  { icon: "📅", label: "Week Warrior",   check: u => u.streak >= 7 },
+  { icon: "🚀", label: "Level 5",        check: u => Math.floor((u.xp||0)/LEVEL_XP)+1 >= 5 },
+];
+
+const MOCK_FRIENDS = [
+  { name: "Chioma", xp: 1240, streak: 9,  subject: "Law",          avatar: "👩🏾‍💻" },
+  { name: "David",  xp: 890,  streak: 4,  subject: "Medicine",     avatar: "👨🏽‍⚕️" },
+  { name: "Fatima", xp: 2100, streak: 14, subject: "Engineering",  avatar: "👩🏽‍🔬" },
+  { name: "Emeka",  xp: 430,  streak: 2,  subject: "Economics",    avatar: "👨🏿‍💼" },
+];
+
+const fmt = s => `${String(Math.floor(s/60)).padStart(2,"0")}:${String(s%60).padStart(2,"0")}`;
+const getLevel = xp => Math.floor((xp||0)/LEVEL_XP)+1;
+const getLevelPct = xp => (((xp||0)%LEVEL_XP)/LEVEL_XP)*100;
+
+const inputStyle = {
+  background:"#1e293b", border:"1px solid #334155", borderRadius:10,
+  padding:"10px 14px", color:"#f1f5f9", fontSize:14,
+  fontFamily:"inherit", outline:"none", width:"100%", boxSizing:"border-box",
+};
+
+// ─── UI Primitives ────────────────────────────────────────────────
+function Btn({ children, onClick, color=COLORS.accent, style={}, disabled=false, small=false }) {
+  return (
+    <button onClick={onClick} disabled={disabled} style={{
+      background:color, color:color===COLORS.accent?"#000":"#fff",
+      border:"none", borderRadius:small?8:12,
+      padding:small?"6px 14px":"11px 22px",
+      fontWeight:700, fontSize:small?12:14,
+      cursor:disabled?"not-allowed":"pointer",
+      opacity:disabled?0.5:1, transition:"transform 0.1s",
+      fontFamily:"inherit", ...style
+    }}
+      onMouseDown={e=>e.currentTarget.style.transform="scale(0.95)"}
+      onMouseUp={e=>e.currentTarget.style.transform="scale(1)"}
+    >{children}</button>
+  );
+}
+
+function Card({ children, style={}, onClick }) {
+  return (
+    <div onClick={onClick} style={{
+      background:COLORS.card, border:`1px solid ${COLORS.cardBorder}`,
+      borderRadius:18, padding:18, cursor:onClick?"pointer":undefined, ...style
+    }}>{children}</div>
+  );
+}
+
+function XPBar({ xp }) {
+  const lv = getLevel(xp), pct = getLevelPct(xp);
+  return (
+    <div style={{display:"flex",alignItems:"center",gap:10}}>
+      <div style={{background:COLORS.accent,color:"#000",fontWeight:800,fontSize:11,padding:"3px 10px",borderRadius:20,whiteSpace:"nowrap"}}>
+        LVL {lv}
+      </div>
+      <div style={{flex:1,height:7,background:"#1e293b",borderRadius:99,overflow:"hidden"}}>
+        <div style={{width:`${pct}%`,height:"100%",background:`linear-gradient(90deg,${COLORS.accent},#fb923c)`,borderRadius:99,transition:"width 0.6s"}}/>
+      </div>
+      <span style={{fontSize:11,color:COLORS.muted,whiteSpace:"nowrap"}}>{xp} XP</span>
+    </div>
+  );
+}
+
+function Avatar({ emoji, size=40 }) {
+  return (
+    <div style={{width:size,height:size,borderRadius:size/3,background:COLORS.surface,display:"flex",alignItems:"center",justifyContent:"center",fontSize:size*0.5,flexShrink:0}}>
+      {emoji}
+    </div>
+  );
+}
+
+function Toggle({ on, onToggle }) {
+  return (
+    <div onClick={onToggle} style={{width:48,height:26,borderRadius:99,background:on?COLORS.accent:"#334155",cursor:"pointer",position:"relative",transition:"background 0.2s",flexShrink:0}}>
+      <div style={{position:"absolute",top:3,left:on?24:3,width:20,height:20,borderRadius:99,background:"#fff",transition:"left 0.2s"}}/>
+    </div>
+  );
+}
+
+// ─── API ──────────────────────────────────────────────────────────
+async function fetchQuiz(topic, text, count=10) {
+  const prompt = `You are a quiz generator for a student study app. The student is studying "${topic}".
+Based on this material: "${(text||topic).slice(0,2000)}"
+
+Generate exactly ${count} multiple-choice questions testing deep understanding. Mix easy, medium, hard. Vary styles (definitions, application, analysis).
+
+Respond ONLY with a raw JSON array, no markdown:
+[{"question":"...","options":["A. ...","B. ...","C. ...","D. ..."],"answer":0,"explanation":"brief why this is correct"},...]
+answer is index 0-3.`;
+
+  try {
+    const res = await fetch("https://api.anthropic.com/v1/messages", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({ model:"claude-sonnet-4-20250514", max_tokens:3000, messages:[{role:"user",content:prompt}] })
+    });
+    const data = await res.json();
+    const raw = data.content.map(i=>i.text||"").join("").replace(/```json|```/g,"").trim();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)?parsed:fallbackQuiz(count);
+  } catch { return fallbackQuiz(count); }
+}
+
+function fallbackQuiz(count=10) {
+  const base = [
+    {question:"What study technique involves testing yourself regularly?",options:["A. Passive reading","B. Active recall","C. Highlighting","D. Skimming"],answer:1,explanation:"Active recall strengthens memory pathways far more than passive review."},
+    {question:"Spaced repetition is most effective for:",options:["A. Speed reading","B. Long-term retention","C. Note-taking speed","D. Essay writing"],answer:1,explanation:"Reviewing at increasing intervals cements material into long-term memory."},
+    {question:"The Pomodoro technique involves:",options:["A. Reading 2 hours straight","B. 25-min work, 5-min break","C. Only night studying","D. Group study only"],answer:1,explanation:"Short focused bursts with breaks maintain concentration and prevent burnout."},
+    {question:"Which study environment is generally most effective?",options:["A. TV on in background","B. Loud music","C. Quiet, minimal distractions","D. Studying in bed"],answer:2,explanation:"Minimising distractions allows deeper cognitive processing."},
+    {question:"Interleaving practice means:",options:["A. Studying one topic for days","B. Mixing different topics in a session","C. Only doing past questions","D. Reading without notes"],answer:1,explanation:"Mixing topics forces your brain to retrieve and differentiate, boosting learning."},
+    {question:"Which is the most effective way to review lecture notes?",options:["A. Re-read them once","B. Copy them out neatly","C. Summarise in your own words","D. Highlight key phrases"],answer:2,explanation:"Reformulating in your own words forces deeper processing."},
+    {question:"What does metacognition mean in studying?",options:["A. Speed reading","B. Thinking about your own thinking","C. Group discussion","D. Mind mapping"],answer:1,explanation:"Metacognition helps you identify gaps and regulate your own learning."},
+    {question:"Sleep is important for studying because:",options:["A. It is just a break","B. Memory consolidation happens during sleep","C. It has no effect on learning","D. It reduces study time needed"],answer:1,explanation:"Sleep is when the brain consolidates and strengthens new memories."},
+    {question:"The testing effect refers to:",options:["A. Exam anxiety","B. Performance improvement through testing","C. Negative effects of frequent tests","D. Test-taking strategies"],answer:1,explanation:"Being tested on material improves long-term retention more than re-studying."},
+    {question:"Elaborative interrogation involves:",options:["A. Asking 'why' and 'how' questions","B. Reading out loud","C. Colour-coding notes","D. Summarising after each page"],answer:0,explanation:"Asking why and how deepens understanding and connects new info to existing knowledge."},
+  ];
+  return Array.from({length:count},(_,i)=>base[i%base.length]);
+}
+
+async function fetchAIAnswer(question, context, history=[]) {
+  try {
+    const msgs = [
+      ...history.map(h=>({role:h.role==="user"?"user":"assistant",content:h.text})),
+      {role:"user",content:`Student is studying: "${context}"\n\nQuestion: ${question}`}
+    ];
+    const res = await fetch("https://api.anthropic.com/v1/messages", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({
+        model:"claude-sonnet-4-20250514", max_tokens:1000,
+        system:`You are a brilliant, encouraging study tutor. The student studies "${context}". Be clear, concise, use examples. Use bullet points where helpful.`,
+        messages:msgs
+      })
+    });
+    const data = await res.json();
+    return data.content.map(i=>i.text||"").join("");
+  } catch { return "Couldn't connect right now. Check your connection and try again!"; }
+}
+
+// ─── Onboarding ───────────────────────────────────────────────────
+function Onboarding({ onDone }) {
+  const [step, setStep] = useState(0);
+  const [form, setForm] = useState({ name:"", readTime:"07:00", duration:50, subject:"", goal:"exam" });
+  const set = k => v => setForm(f=>({...f,[k]:v}));
+
+  const steps = [
+    {
+      title:"Welcome to StudyQuest 🎓",
+      sub:"The app that turns studying into a game. Let's set you up!",
+      body:(
+        <div style={{display:"flex",flexDirection:"column",gap:14}}>
+          <div>
+            <label style={{color:COLORS.muted,fontSize:13}}>Your name</label>
+            <input value={form.name} onChange={e=>set("name")(e.target.value)} placeholder="e.g. Amara" style={{...inputStyle,marginTop:6}}/>
+          </div>
+          <div>
+            <label style={{color:COLORS.muted,fontSize:13}}>What's your main goal?</label>
+            <div style={{display:"flex",gap:8,marginTop:8,flexWrap:"wrap"}}>
+              {[["exam","🎯 Pass Exams"],["skills","📚 Build Skills"],["career","💼 Career Prep"],["fun","🌟 Just Learning"]].map(([v,l])=>(
+                <div key={v} onClick={()=>set("goal")(v)} style={{
+                  padding:"8px 14px",borderRadius:10,cursor:"pointer",fontSize:13,
+                  background:form.goal===v?COLORS.accentGlow:"#1e293b",
+                  border:`2px solid ${form.goal===v?COLORS.accent:"#334155"}`,
+                  color:form.goal===v?COLORS.accent:COLORS.text
+                }}>{l}</div>
+              ))}
+            </div>
+          </div>
+        </div>
+      ),
+      valid: form.name.trim().length>0
+    },
+    {
+      title:"Set your study schedule ⏰",
+      sub:"When do you study? We'll send you daily reminders.",
+      body:(
+        <div style={{display:"flex",flexDirection:"column",gap:16}}>
+          <div>
+            <label style={{color:COLORS.muted,fontSize:13}}>Daily study start time</label>
+            <input type="time" value={form.readTime} onChange={e=>set("readTime")(e.target.value)} style={{...inputStyle,marginTop:6}}/>
+          </div>
+          <div>
+            <label style={{color:COLORS.muted,fontSize:13}}>Session length: <strong style={{color:COLORS.accent}}>{form.duration} minutes</strong></label>
+            <input type="range" min={15} max={180} step={5} value={form.duration}
+              onChange={e=>set("duration")(+e.target.value)}
+              style={{width:"100%",accentColor:COLORS.accent,marginTop:8}}/>
+            <div style={{display:"flex",justifyContent:"space-between",fontSize:11,color:COLORS.muted,marginTop:2}}>
+              <span>15 min</span><span>3 hrs</span>
+            </div>
+          </div>
+          <Card style={{background:COLORS.accentGlow,border:`1px solid ${COLORS.accent}44`}}>
+            <p style={{color:COLORS.accent,fontSize:13,margin:0}}>
+              💡 Research shows 50-minute sessions with short breaks work best for most students.
+            </p>
+          </Card>
+        </div>
+      ),
+      valid: true
+    },
+    {
+      title:"What are you studying? 📚",
+      sub:"We'll personalise your quizzes and AI tutor around this.",
+      body:(
+        <div style={{display:"flex",flexDirection:"column",gap:14}}>
+          <div>
+            <label style={{color:COLORS.muted,fontSize:13}}>Subject / Course</label>
+            <input value={form.subject} onChange={e=>set("subject")(e.target.value)}
+              placeholder="e.g. Human Anatomy, Organic Chemistry, Contract Law..."
+              style={{...inputStyle,marginTop:6}}/>
+          </div>
+          <div>
+            <label style={{color:COLORS.muted,fontSize:13}}>Popular subjects</label>
+            <div style={{display:"flex",gap:8,marginTop:6,flexWrap:"wrap"}}>
+              {["Medicine","Law","Engineering","Pharmacy","Psychology","Economics","Nursing","Architecture"].map(s=>(
+                <div key={s} onClick={()=>set("subject")(s)} style={{
+                  padding:"6px 12px",borderRadius:8,cursor:"pointer",fontSize:12,
+                  background:form.subject===s?"#1e293b":"#111827",
+                  border:`1px solid ${form.subject===s?COLORS.accent:"#334155"}`,
+                  color:form.subject===s?COLORS.accent:COLORS.muted
+                }}>{s}</div>
+              ))}
+            </div>
+          </div>
+        </div>
+      ),
+      valid: form.subject.trim().length>0
+    }
+  ];
+
+  const cur = steps[step];
+  return (
+    <div style={{minHeight:"100vh",background:COLORS.bg,display:"flex",alignItems:"center",justifyContent:"center",padding:20}}>
+      <div style={{width:"100%",maxWidth:440}}>
+        <div style={{display:"flex",gap:6,justifyContent:"center",marginBottom:32}}>
+          {steps.map((_,i)=>(
+            <div key={i} style={{width:i===step?28:8,height:8,borderRadius:99,background:i<=step?COLORS.accent:"#1e293b",transition:"all 0.3s"}}/>
+          ))}
+        </div>
+        <Card>
+          <h2 style={{color:COLORS.text,margin:"0 0 4px",fontSize:20}}>{cur.title}</h2>
+          <p style={{color:COLORS.muted,fontSize:13,margin:"0 0 22px"}}>{cur.sub}</p>
+          {cur.body}
+          <div style={{display:"flex",justifyContent:"space-between",marginTop:26}}>
+            {step>0
+              ? <Btn onClick={()=>setStep(s=>s-1)} color={COLORS.surface} style={{color:COLORS.text}}>← Back</Btn>
+              : <div/>}
+            <Btn onClick={()=>{
+              if(step<steps.length-1) setStep(s=>s+1);
+              else onDone({
+                ...form,
+                xp:0,sessions:0,quizCorrect:0,streak:0,sprints:0,
+                highlights:[],dismissedTopics:[],aiAsks:0,focusSessions:0,
+                perfectQuizzes:0,friends:MOCK_FRIENDS,studyText:"",
+              });
+            }} disabled={!cur.valid}>
+              {step===steps.length-1?"Let's Go! 🚀":"Next →"}
+            </Btn>
+          </div>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+// ─── Dashboard ────────────────────────────────────────────────────
+function Dashboard({ user, nav }) {
+  const badges = BADGE_DEFS.map(b=>({...b,earned:b.check(user)}));
+  const earned = badges.filter(b=>b.earned).length;
+
+  return (
+    <div style={{padding:"16px 14px 100px",maxWidth:480,margin:"0 auto"}}>
+      {/* Profile */}
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:16}}>
+        <div style={{flex:1,minWidth:0}}>
+          <h2 style={{color:COLORS.text,margin:"0 0 2px",fontSize:20}}>Hey, {user.name}! 👋</h2>
+          <p style={{color:COLORS.muted,margin:"0 0 10px",fontSize:12}}>{user.subject} · {user.duration} min sessions</p>
+          <XPBar xp={user.xp}/>
+        </div>
+        <div style={{textAlign:"center",marginLeft:14,background:COLORS.accentGlow,border:`1px solid ${COLORS.accent}`,borderRadius:14,padding:"8px 14px",flexShrink:0}}>
+          <div style={{fontSize:20}}>🔥</div>
+          <div style={{color:COLORS.accent,fontWeight:800,fontSize:20,lineHeight:1}}>{user.streak}</div>
+          <div style={{color:COLORS.muted,fontSize:10}}>streak</div>
+        </div>
+      </div>
+
+      {/* Stats */}
+      <div style={{display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:8,marginBottom:14}}>
+        {[
+          {icon:"📚",v:user.sessions,l:"Sessions"},
+          {icon:"✅",v:user.quizCorrect,l:"Correct"},
+          {icon:"👥",v:user.sprints,l:"Sprints"},
+          {icon:"🏅",v:`${earned}/${badges.length}`,l:"Badges"},
+        ].map(s=>(
+          <Card key={s.l} style={{padding:10,textAlign:"center"}}>
+            <div style={{fontSize:16}}>{s.icon}</div>
+            <div style={{color:COLORS.accent,fontWeight:800,fontSize:16}}>{s.v}</div>
+            <div style={{color:COLORS.muted,fontSize:10}}>{s.l}</div>
+          </Card>
+        ))}
+      </div>
+
+      {/* Start session */}
+      <Card style={{marginBottom:12,background:"linear-gradient(135deg,#111827,#1a2035)",border:`1px solid ${COLORS.accent}44`}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10}}>
+          <div style={{minWidth:0}}>
+            <h3 style={{color:COLORS.text,margin:"0 0 4px",fontSize:16}}>📖 {user.subject}</h3>
+            <p style={{color:COLORS.muted,fontSize:12,margin:0}}>
+              {user.studyText ? `~${Math.ceil(user.studyText.split(" ").length/200)} min read loaded` : "Upload material to start"}
+            </p>
+          </div>
+          <Btn onClick={()=>nav("session")} style={{flexShrink:0}}>Study ▶</Btn>
+        </div>
+      </Card>
+
+      {/* Actions grid */}
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:14}}>
+        {[
+          {icon:"👥",title:"Reading Sprint",sub:"Study with friends",screen:"sprint",c:COLORS.blue},
+          {icon:"🤖",title:"Ask AI Tutor",sub:"Instant answers",screen:"ask",c:COLORS.purple},
+          {icon:"📅",title:"Timetable",sub:"Manage schedule",screen:"timetable",c:COLORS.green},
+          {icon:"🏆",title:"Leaderboard",sub:"See rankings",screen:"leaderboard",c:COLORS.accent},
+        ].map(item=>(
+          <Card key={item.screen} onClick={()=>nav(item.screen)} style={{cursor:"pointer",border:`1px solid ${item.c}33`}}>
+            <div style={{fontSize:26,marginBottom:6}}>{item.icon}</div>
+            <div style={{color:COLORS.text,fontWeight:700,fontSize:14}}>{item.title}</div>
+            <div style={{color:COLORS.muted,fontSize:11}}>{item.sub}</div>
+          </Card>
+        ))}
+      </div>
+
+      {/* Friends */}
+      <Card style={{marginBottom:14}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
+          <h4 style={{color:COLORS.text,margin:0}}>👥 Friends</h4>
+          <Btn onClick={()=>nav("social")} color="#1e293b" style={{color:COLORS.muted,fontSize:11,padding:"4px 10px"}} small>See all</Btn>
+        </div>
+        {user.friends.slice(0,3).map((f,i)=>(
+          <div key={i} style={{display:"flex",alignItems:"center",gap:10,padding:"8px 0",borderBottom:i<2?`1px solid ${COLORS.cardBorder}`:"none"}}>
+            <Avatar emoji={f.avatar} size={36}/>
+            <div style={{flex:1,minWidth:0}}>
+              <div style={{color:COLORS.text,fontSize:13,fontWeight:600}}>{f.name}</div>
+              <div style={{color:COLORS.muted,fontSize:11,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{f.subject}</div>
+            </div>
+            <div style={{textAlign:"right",flexShrink:0}}>
+              <div style={{color:COLORS.accent,fontSize:12,fontWeight:700}}>{f.xp} XP</div>
+              <div style={{color:COLORS.muted,fontSize:10}}>🔥 {f.streak}</div>
+            </div>
+          </div>
+        ))}
+      </Card>
+
+      {/* Badges */}
+      <Card>
+        <h4 style={{color:COLORS.text,margin:"0 0 14px"}}>🏅 Badges ({earned}/{badges.length})</h4>
+        <div style={{display:"grid",gridTemplateColumns:"repeat(6,1fr)",gap:8}}>
+          {badges.map((b,i)=>(
+            <div key={i} title={b.label} style={{display:"flex",flexDirection:"column",alignItems:"center",gap:3,opacity:b.earned?1:0.25}}>
+              <div style={{width:38,height:38,borderRadius:9,background:b.earned?COLORS.accentGlow:"#1e293b",border:`2px solid ${b.earned?COLORS.accent:"#334155"}`,display:"flex",alignItems:"center",justifyContent:"center",fontSize:17}}>{b.icon}</div>
+              <span style={{fontSize:9,color:COLORS.muted,textAlign:"center",lineHeight:1.2}}>{b.label}</span>
+            </div>
+          ))}
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+// ─── Reading Session ───────────────────────────────────────────────
+function ReadingSession({ user, onDone, onUpdateUser }) {
+  const [phase, setPhase] = useState("upload");
+  const [text, setText] = useState(user.studyText||"");
+  const [fontSize, setFontSize] = useState(15);
+  const [timeLeft, setTimeLeft] = useState(user.duration*60);
+  const [running, setRunning] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [note, setNote] = useState("");
+  const [highlights, setHighlights] = useState(user.highlights||[]);
+  const [quizCount, setQuizCount] = useState(10);
+
+  useEffect(()=>{
+    if(!running||timeLeft<=0) return;
+    const t = setInterval(()=>setTimeLeft(s=>s-1),1000);
+    return ()=>clearInterval(t);
+  },[running,timeLeft]);
+
+  useEffect(()=>{ if(timeLeft===0){ setRunning(false); setPhase("quiz"); } },[timeLeft]);
+
+  const pct = 1 - timeLeft/(user.duration*60);
+  const r=58, circ=2*Math.PI*r;
+
+  const saveNote = () => {
+    if(!note.trim()) return;
+    const hl=[...highlights,{text:note,subject:user.subject,date:new Date().toLocaleDateString()}];
+    setHighlights(hl); onUpdateUser({highlights:hl}); setNote("");
+  };
+
+  if(phase==="upload") return (
+    <div style={{padding:"16px 14px 100px",maxWidth:480,margin:"0 auto"}}>
+      <h2 style={{color:COLORS.text}}>📄 Study Material</h2>
+      <p style={{color:COLORS.muted,fontSize:13,marginBottom:14}}>Paste your notes or textbook text. The more you add, the smarter your AI quiz!</p>
+      <Card style={{marginBottom:12}}>
+        <textarea value={text} onChange={e=>setText(e.target.value)}
+          placeholder="Paste your study material here — lecture notes, textbook chapters, past answers..."
+          style={{...inputStyle,minHeight:200,resize:"vertical"}}/>
+        <div style={{display:"flex",justifyContent:"space-between",marginTop:8}}>
+          <span style={{color:COLORS.muted,fontSize:11}}>{text.split(" ").filter(Boolean).length} words</span>
+          <span style={{color:COLORS.muted,fontSize:11}}>~{Math.max(1,Math.ceil(text.split(" ").filter(Boolean).length/200))} min read</span>
+        </div>
+      </Card>
+      <Card style={{marginBottom:14}}>
+        <label style={{color:COLORS.muted,fontSize:13}}>Quiz questions after session: <strong style={{color:COLORS.accent}}>{quizCount}</strong></label>
+        <input type="range" min={3} max={20} value={quizCount} onChange={e=>setQuizCount(+e.target.value)}
+          style={{width:"100%",accentColor:COLORS.accent,marginTop:8}}/>
+        <div style={{display:"flex",justifyContent:"space-between",fontSize:11,color:COLORS.muted,marginTop:2}}>
+          <span>3 (quick)</span><span>20 (intense!)</span>
+        </div>
+      </Card>
+      <Btn onClick={()=>{
+        onUpdateUser({studyText:text});
+        setTimeLeft(user.duration*60);
+        setPhase("reading");
+        setRunning(true);
+      }} style={{width:"100%"}} disabled={!text.trim()}>
+        Start {user.duration}-min Session ▶
+      </Btn>
+    </div>
+  );
+
+  if(phase==="reading") return (
+    <div style={{padding:"16px 14px 100px",maxWidth:480,margin:"0 auto"}}>
+      <div style={{textAlign:"center",marginBottom:16}}>
+        <div style={{position:"relative",display:"inline-block"}}>
+          <svg width={130} height={130} style={{transform:"rotate(-90deg)"}}>
+            <circle cx={65} cy={65} r={r} fill="none" stroke="#1e293b" strokeWidth={10}/>
+            <circle cx={65} cy={65} r={r} fill="none"
+              stroke={timeLeft<120?COLORS.red:COLORS.accent} strokeWidth={10}
+              strokeDasharray={circ} strokeDashoffset={circ*(1-pct)}
+              style={{transition:"stroke-dashoffset 1s linear"}}/>
+          </svg>
+          <div style={{position:"absolute",inset:0,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center"}}>
+            <span style={{fontSize:28,fontWeight:800,color:timeLeft<120?COLORS.red:COLORS.text}}>{fmt(timeLeft)}</span>
+            <span style={{fontSize:10,color:COLORS.muted}}>remaining</span>
+          </div>
+        </div>
+        <div style={{display:"flex",gap:8,justifyContent:"center",marginTop:10,flexWrap:"wrap"}}>
+          <Btn onClick={()=>setRunning(r=>!r)} color={running?COLORS.red:COLORS.green} small>{running?"⏸ Pause":"▶ Resume"}</Btn>
+          <Btn onClick={()=>{
+            setFocused(f=>!f);
+            if(!focused) onUpdateUser({focusSessions:(user.focusSessions||0)+1});
+          }} color={COLORS.purple} small>{focused?"🔓 Exit Focus":"🎯 Focus"}</Btn>
+          <Btn onClick={()=>{setRunning(false);setPhase("quiz");}} color="#1e293b" style={{color:COLORS.text}} small>Done ✓</Btn>
+        </div>
+      </div>
+
+      {focused ? (
+        <Card style={{textAlign:"center",padding:32}}>
+          <div style={{fontSize:48}}>🎯</div>
+          <h3 style={{color:COLORS.text}}>Focus Mode Active</h3>
+          <p style={{color:COLORS.muted,fontSize:13}}>Distractions hidden. Just you and your studies.</p>
+          <p style={{color:COLORS.accent,fontWeight:800,fontSize:32}}>{fmt(timeLeft)}</p>
+        </Card>
+      ) : (
+        <>
+          <div style={{display:"flex",justifyContent:"flex-end",gap:6,marginBottom:8,alignItems:"center"}}>
+            <span style={{color:COLORS.muted,fontSize:11}}>Font:</span>
+            {[12,15,18,21].map(s=>(
+              <div key={s} onClick={()=>setFontSize(s)} style={{
+                width:28,height:28,borderRadius:6,
+                background:fontSize===s?COLORS.accent:"#1e293b",
+                border:`1px solid ${fontSize===s?"transparent":"#334155"}`,
+                display:"flex",alignItems:"center",justifyContent:"center",
+                color:fontSize===s?"#000":COLORS.muted,fontSize:s*0.7,cursor:"pointer",fontWeight:700
+              }}>A</div>
+            ))}
+          </div>
+          <Card style={{maxHeight:300,overflowY:"auto",marginBottom:12,lineHeight:1.9}}>
+            <p style={{color:COLORS.text,fontSize,margin:0,whiteSpace:"pre-wrap"}}>{text||"Your material appears here."}</p>
+          </Card>
+          <Card>
+            <label style={{color:COLORS.muted,fontSize:12}}>✏️ Quick Note</label>
+            <div style={{display:"flex",gap:8,marginTop:6}}>
+              <input value={note} onChange={e=>setNote(e.target.value)} onKeyDown={e=>e.key==="Enter"&&saveNote()}
+                placeholder="Key point, formula, definition..." style={{...inputStyle,flex:1,padding:"8px 12px"}}/>
+              <Btn onClick={saveNote} color={COLORS.green} small>Save</Btn>
+            </div>
+            {highlights.slice(-3).map((h,i)=>(
+              <div key={i} style={{marginTop:6,fontSize:12,color:COLORS.muted,borderLeft:`3px solid ${COLORS.accent}`,paddingLeft:8}}>{h.text}</div>
+            ))}
+          </Card>
+        </>
+      )}
+    </div>
+  );
+
+  return <QuizScreen user={user} text={text} quizCount={quizCount} onDone={onDone} onUpdateUser={onUpdateUser}/>;
+}
+
+// ─── Quiz ─────────────────────────────────────────────────────────
+function QuizScreen({ user, text, quizCount=10, onDone, onUpdateUser }) {
+  const [qs, setQs] = useState(null);
+  const [cur, setCur] = useState(0);
+  const [sel, setSel] = useState(null);
+  const [score, setScore] = useState(0);
+  const [done, setDone] = useState(false);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(()=>{
+    fetchQuiz(user.subject, text||user.studyText, quizCount).then(q=>{setQs(q);setLoading(false);});
+  },[]);
+
+  const answer = idx => {
+    if(sel!==null) return;
+    setSel(idx);
+    if(idx===qs[cur].answer) setScore(s=>s+1);
+  };
+
+  const next = () => {
+    if(cur<qs.length-1){ setCur(c=>c+1); setSel(null); }
+    else {
+      setDone(true);
+      const gained = score*XP_PER_CORRECT+XP_PER_SESSION;
+      const isPerfect = score===qs.length;
+      onUpdateUser({
+        xp:(user.xp||0)+gained,
+        sessions:(user.sessions||0)+1,
+        quizCorrect:(user.quizCorrect||0)+score,
+        streak:(user.streak||0)+1,
+        perfectQuizzes:(user.perfectQuizzes||0)+(isPerfect?1:0),
+      });
+    }
+  };
+
+  if(loading) return (
+    <div style={{minHeight:"60vh",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:16}}>
+      <div style={{fontSize:48}}>🧠</div>
+      <p style={{color:COLORS.muted,fontSize:14}}>Generating {quizCount} personalised questions...</p>
+      <div style={{width:150,height:5,background:"#1e293b",borderRadius:99,overflow:"hidden"}}>
+        <div style={{height:"100%",background:COLORS.accent,borderRadius:99,animation:"ld 1.8s infinite"}}/>
+      </div>
+      <style>{`@keyframes ld{0%{width:0}100%{width:100%}}`}</style>
+    </div>
+  );
+
+  if(done) {
+    const pct2=Math.round(score/qs.length*100);
+    const emoji=pct2===100?"🏆":pct2>=70?"⭐":pct2>=50?"💪":"📖";
+    const msg=pct2===100?"Perfect score! Incredible!":pct2>=70?"Great job! Keep it up!":pct2>=50?"Good effort! Review and retry.":"Keep going — you'll get there!";
+    return (
+      <div style={{padding:"20px 14px",maxWidth:480,margin:"0 auto",textAlign:"center"}}>
+        <div style={{fontSize:64,marginBottom:8}}>{emoji}</div>
+        <h2 style={{color:COLORS.text}}>{msg}</h2>
+        <div style={{fontSize:52,fontWeight:800,color:pct2>=70?COLORS.green:COLORS.accent,marginBottom:6}}>{pct2}%</div>
+        <p style={{color:COLORS.muted}}>{score} / {qs.length} correct</p>
+        <div style={{display:"flex",gap:10,justifyContent:"center",margin:"18px 0",flexWrap:"wrap"}}>
+          <div style={{background:COLORS.accentGlow,border:`1px solid ${COLORS.accent}`,borderRadius:14,padding:"10px 20px"}}>
+            <div style={{color:COLORS.accent,fontWeight:800,fontSize:22}}>+{score*XP_PER_CORRECT+XP_PER_SESSION} XP</div>
+            <div style={{color:COLORS.muted,fontSize:11}}>earned</div>
+          </div>
+          <div style={{background:"#1e293b",borderRadius:14,padding:"10px 20px"}}>
+            <div style={{color:COLORS.green,fontWeight:800,fontSize:22}}>🔥 {(user.streak||0)+1}</div>
+            <div style={{color:COLORS.muted,fontSize:11}}>day streak</div>
+          </div>
+        </div>
+        <Btn onClick={onDone} style={{width:"100%"}}>Back to Dashboard 🏠</Btn>
+      </div>
+    );
+  }
+
+  const q=qs[cur];
+  return (
+    <div style={{padding:"16px 14px 100px",maxWidth:480,margin:"0 auto"}}>
+      <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:16}}>
+        <span style={{color:COLORS.muted,fontSize:12,whiteSpace:"nowrap"}}>{cur+1}/{qs.length}</span>
+        <div style={{flex:1,height:5,background:"#1e293b",borderRadius:99,overflow:"hidden"}}>
+          <div style={{width:`${(cur/qs.length)*100}%`,height:"100%",background:COLORS.accent,borderRadius:99,transition:"width 0.3s"}}/>
+        </div>
+        <span style={{color:COLORS.green,fontSize:12,whiteSpace:"nowrap"}}>✓ {score}</span>
+      </div>
+      <Card style={{marginBottom:14}}>
+        <p style={{color:COLORS.text,fontSize:16,fontWeight:600,lineHeight:1.6,margin:0}}>{q.question}</p>
+      </Card>
+      <div style={{display:"flex",flexDirection:"column",gap:9,marginBottom:14}}>
+        {q.options.map((opt,i)=>{
+          let bg="#1e293b",border="#334155",color=COLORS.text;
+          if(sel!==null){
+            if(i===q.answer){bg=COLORS.greenDim;border=COLORS.green;color=COLORS.green;}
+            else if(i===sel&&i!==q.answer){bg=COLORS.redDim;border=COLORS.red;color=COLORS.red;}
+          }
+          return (
+            <div key={i} onClick={()=>answer(i)} style={{
+              background:bg,border:`2px solid ${border}`,borderRadius:12,
+              padding:"12px 16px",color,cursor:sel!==null?"default":"pointer",
+              transition:"all 0.2s",fontWeight:500,fontSize:14,display:"flex",justifyContent:"space-between"
+            }}>
+              <span>{opt}</span>
+              {sel!==null&&i===q.answer&&<span>✓</span>}
+              {sel!==null&&i===sel&&i!==q.answer&&<span>✗</span>}
+            </div>
+          );
+        })}
+      </div>
+      {sel!==null&&(
+        <>
+          {q.explanation&&(
+            <Card style={{marginBottom:12,background:COLORS.blueDim,border:`1px solid ${COLORS.blue}`}}>
+              <p style={{color:COLORS.text,fontSize:13,margin:0}}>
+                <strong style={{color:COLORS.blue}}>💡 </strong>{q.explanation}
+              </p>
+            </Card>
+          )}
+          <Btn onClick={next} style={{width:"100%"}}>
+            {cur<qs.length-1?"Next Question →":"See Results 🎉"}
+          </Btn>
+        </>
+      )}
+    </div>
+  );
+}
+
+// ─── Sprint ───────────────────────────────────────────────────────
+function SprintScreen({ user, onBack, onUpdateUser }) {
+  const [phase, setPhase] = useState("lobby");
+  const [roomCode] = useState(Math.random().toString(36).slice(2,7).toUpperCase());
+  const [joinCode, setJoinCode] = useState("");
+  const [participants] = useState([
+    {name:user.name,avatar:"🧑‍🎓",subject:user.subject,ready:false,isMe:true},
+    {name:"Chioma",avatar:"👩🏾‍💻",subject:"Law",ready:true},
+  ]);
+  const [timeLeft, setTimeLeft] = useState(user.duration*60);
+  const [running, setRunning] = useState(false);
+  const [quizReady, setQuizReady] = useState(false);
+
+  useEffect(()=>{
+    if(!running||timeLeft<=0) return;
+    const t=setInterval(()=>setTimeLeft(s=>s-1),1000);
+    return ()=>clearInterval(t);
+  },[running,timeLeft]);
+
+  useEffect(()=>{ if(timeLeft===0){setRunning(false);setQuizReady(true);} },[timeLeft]);
+
+  if(quizReady) return (
+    <QuizScreen user={user} text={user.studyText} quizCount={8}
+      onDone={()=>{onUpdateUser({sprints:(user.sprints||0)+1});onBack();}}
+      onUpdateUser={onUpdateUser}/>
+  );
+
+  return (
+    <div style={{padding:"16px 14px 100px",maxWidth:480,margin:"0 auto"}}>
+      <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:18}}>
+        <Btn onClick={onBack} color="#1e293b" style={{color:COLORS.text}} small>←</Btn>
+        <div>
+          <h2 style={{color:COLORS.text,margin:0,fontSize:18}}>👥 Reading Sprint</h2>
+          <p style={{color:COLORS.muted,fontSize:12,margin:0}}>Study together, get quizzed separately</p>
+        </div>
+      </div>
+
+      {phase==="lobby"&&(
+        <>
+          <Card style={{marginBottom:12,textAlign:"center"}}>
+            <p style={{color:COLORS.muted,fontSize:12,margin:"0 0 4px"}}>Your Room Code</p>
+            <div style={{fontSize:38,fontWeight:800,color:COLORS.accent,letterSpacing:8}}>{roomCode}</div>
+            <p style={{color:COLORS.muted,fontSize:11,margin:"4px 0 0"}}>Share with friends to join</p>
+          </Card>
+          <Card style={{marginBottom:12}}>
+            <label style={{color:COLORS.muted,fontSize:12}}>Join a friend's room</label>
+            <div style={{display:"flex",gap:8,marginTop:6}}>
+              <input value={joinCode} onChange={e=>setJoinCode(e.target.value.toUpperCase())} maxLength={5}
+                placeholder="Enter code..." style={{...inputStyle,flex:1,letterSpacing:6,fontSize:16}}/>
+              <Btn color={COLORS.blue} small>Join</Btn>
+            </div>
+          </Card>
+          <Card style={{marginBottom:14}}>
+            <h4 style={{color:COLORS.text,margin:"0 0 12px"}}>Room ({participants.length})</h4>
+            {participants.map((p,i)=>(
+              <div key={i} style={{display:"flex",alignItems:"center",gap:10,padding:"8px 0",borderBottom:i<participants.length-1?`1px solid ${COLORS.cardBorder}`:"none"}}>
+                <Avatar emoji={p.avatar} size={36}/>
+                <div style={{flex:1}}>
+                  <div style={{color:COLORS.text,fontSize:13,fontWeight:600}}>{p.name}{p.isMe?" (you)":""}</div>
+                  <div style={{color:COLORS.muted,fontSize:11}}>📚 {p.subject}</div>
+                </div>
+                <div style={{fontSize:12,color:p.ready?COLORS.green:COLORS.muted,fontWeight:700}}>{p.ready?"✓ Ready":"Waiting..."}</div>
+              </div>
+            ))}
+          </Card>
+          <Btn onClick={()=>{setPhase("sprint");setRunning(true);}} style={{width:"100%",marginBottom:8}}>✓ Ready — Start Sprint!</Btn>
+          <p style={{color:COLORS.muted,fontSize:11,textAlign:"center"}}>Real-time multiplayer coming soon 🚀</p>
+        </>
+      )}
+
+      {phase==="sprint"&&(
+        <div style={{textAlign:"center"}}>
+          <h3 style={{color:COLORS.text}}>🏃 Sprint Active!</h3>
+          <p style={{color:COLORS.muted,fontSize:13}}>Everyone's reading. Quiz starts when time's up!</p>
+          <div style={{margin:"24px auto",position:"relative",width:160,height:160}}>
+            <svg width={160} height={160} style={{transform:"rotate(-90deg)"}}>
+              <circle cx={80} cy={80} r={70} fill="none" stroke="#1e293b" strokeWidth={12}/>
+              <circle cx={80} cy={80} r={70} fill="none" stroke={COLORS.blue} strokeWidth={12}
+                strokeDasharray={440} strokeDashoffset={440*(timeLeft/(user.duration*60))}
+                style={{transition:"stroke-dashoffset 1s linear"}}/>
+            </svg>
+            <div style={{position:"absolute",inset:0,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center"}}>
+              <span style={{fontSize:32,fontWeight:800,color:COLORS.text}}>{fmt(timeLeft)}</span>
+              <span style={{color:COLORS.muted,fontSize:11}}>remaining</span>
+            </div>
+          </div>
+          <div style={{display:"flex",gap:16,justifyContent:"center",flexWrap:"wrap"}}>
+            {participants.map((p,i)=>(
+              <div key={i} style={{textAlign:"center"}}>
+                <Avatar emoji={p.avatar} size={44}/>
+                <div style={{color:COLORS.muted,fontSize:11,marginTop:4}}>{p.name}</div>
+                <div style={{color:COLORS.green,fontSize:10}}>📖 reading</div>
+              </div>
+            ))}
+          </div>
+          <Btn onClick={()=>setQuizReady(true)} color="#1e293b" style={{color:COLORS.text,marginTop:20}} small>Done early → Quiz</Btn>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── Ask AI ───────────────────────────────────────────────────────
+function AskAI({ user, onBack, onUpdateUser }) {
+  const [q, setQ] = useState("");
+  const [history, setHistory] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const bottomRef = useRef();
+
+  useEffect(()=>{ bottomRef.current?.scrollIntoView({behavior:"smooth"}); },[history]);
+
+  const ask = async () => {
+    if(!q.trim()||loading) return;
+    const question=q; setQ(""); setLoading(true);
+    setHistory(h=>[...h,{role:"user",text:question}]);
+    onUpdateUser({aiAsks:(user.aiAsks||0)+1});
+    const ans=await fetchAIAnswer(question,user.subject,history);
+    setHistory(h=>[...h,{role:"ai",text:ans}]);
+    setLoading(false);
+  };
+
+  const suggestions=[
+    `Explain the key concepts in ${user.subject}`,
+    "What should I know for my exam?",
+    "Create a study checklist for me",
+    "What are common exam questions on this topic?",
+    "Summarise what I need to know",
+    "Give me 5 practice questions",
+  ];
+
+  return (
+    <div style={{display:"flex",flexDirection:"column",height:"100vh",maxWidth:480,margin:"0 auto"}}>
+      <div style={{padding:"14px 14px 0",flexShrink:0}}>
+        <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:12}}>
+          <Btn onClick={onBack} color="#1e293b" style={{color:COLORS.text}} small>←</Btn>
+          <div>
+            <h2 style={{color:COLORS.text,margin:0,fontSize:18}}>🤖 AI Tutor</h2>
+            <p style={{color:COLORS.muted,fontSize:11,margin:0}}>Studying: {user.subject}</p>
+          </div>
+        </div>
+      </div>
+      <div style={{flex:1,overflowY:"auto",padding:"0 14px",display:"flex",flexDirection:"column",gap:10}}>
+        {history.length===0&&(
+          <div style={{paddingTop:10}}>
+            <Card style={{textAlign:"center",opacity:0.8,marginBottom:14}}>
+              <div style={{fontSize:32,marginBottom:8}}>🤖</div>
+              <p style={{color:COLORS.muted,fontSize:13}}>Ask anything about <strong style={{color:COLORS.text}}>{user.subject}</strong>!</p>
+            </Card>
+            <p style={{color:COLORS.muted,fontSize:12,marginBottom:8}}>Try asking:</p>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+              {suggestions.map((s,i)=>(
+                <div key={i} onClick={()=>setQ(s)} style={{
+                  padding:"8px 10px",borderRadius:10,background:"#1e293b",
+                  border:"1px solid #334155",color:COLORS.text,fontSize:12,cursor:"pointer"
+                }}>{s}</div>
+              ))}
+            </div>
+          </div>
+        )}
+        {history.map((msg,i)=>(
+          <div key={i} style={{
+            alignSelf:msg.role==="user"?"flex-end":"flex-start",
+            maxWidth:"88%",
+            background:msg.role==="user"?COLORS.accent:COLORS.card,
+            border:`1px solid ${msg.role==="user"?"transparent":COLORS.cardBorder}`,
+            borderRadius:14,padding:"10px 14px",
+            color:msg.role==="user"?"#000":COLORS.text,
+            fontSize:13,lineHeight:1.6,whiteSpace:"pre-wrap"
+          }}>{msg.text}</div>
+        ))}
+        {loading&&<div style={{alignSelf:"flex-start",color:COLORS.muted,fontSize:13,padding:"8px 14px"}}>🤖 Thinking...</div>}
+        <div ref={bottomRef}/>
+      </div>
+      <div style={{padding:"10px 14px 20px",borderTop:`1px solid ${COLORS.cardBorder}`,flexShrink:0}}>
+        <div style={{display:"flex",gap:8}}>
+          <input value={q} onChange={e=>setQ(e.target.value)} onKeyDown={e=>e.key==="Enter"&&ask()}
+            placeholder="Ask anything..." style={{...inputStyle,flex:1}}/>
+          <Btn onClick={ask} disabled={loading||!q.trim()}>Send</Btn>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Timetable ────────────────────────────────────────────────────
+function Timetable({ user, onBack, onUpdateUser }) {
+  const days=["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
+  const [sched,setSched]=useState(user.schedule||days.map(d=>({day:d,active:d!=="Sun",time:user.readTime,duration:user.duration})));
+  const [editing,setEditing]=useState(null);
+
+  const update=(i,patch)=>{
+    const s=sched.map((x,j)=>j===i?{...x,...patch}:x);
+    setSched(s); onUpdateUser({schedule:s});
+  };
+
+  return (
+    <div style={{padding:"16px 14px 100px",maxWidth:480,margin:"0 auto"}}>
+      <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:18}}>
+        <Btn onClick={onBack} color="#1e293b" style={{color:COLORS.text}} small>←</Btn>
+        <h2 style={{color:COLORS.text,margin:0}}>📅 Study Timetable</h2>
+      </div>
+      <Card style={{marginBottom:14,background:COLORS.accentGlow,border:`1px solid ${COLORS.accent}44`}}>
+        <p style={{color:COLORS.accent,fontSize:13,margin:0}}>
+          ✅ Active {sched.filter(s=>s.active).length} days · {sched.filter(s=>s.active).reduce((a,s)=>a+s.duration,0)} min/week total
+        </p>
+      </Card>
+      {sched.map((s,i)=>(
+        <Card key={i} style={{marginBottom:8}}>
+          <div style={{display:"flex",alignItems:"center",gap:10}}>
+            <div style={{
+              width:44,height:44,borderRadius:10,flexShrink:0,
+              background:s.active?COLORS.accentGlow:"#1e293b",
+              border:`2px solid ${s.active?COLORS.accent:"#334155"}`,
+              display:"flex",alignItems:"center",justifyContent:"center",
+              color:s.active?COLORS.accent:COLORS.muted,fontWeight:800,fontSize:13
+            }}>{s.day}</div>
+            <div style={{flex:1}}>
+              <div style={{color:s.active?COLORS.text:COLORS.muted,fontWeight:600}}>{s.time}</div>
+              <div style={{color:COLORS.muted,fontSize:11}}>{s.duration} min</div>
+            </div>
+            <div style={{display:"flex",alignItems:"center",gap:8}}>
+              {s.active&&<Btn onClick={()=>setEditing(editing===i?null:i)} color="#1e293b" style={{color:COLORS.muted,padding:"4px 8px",fontSize:11}}>Edit</Btn>}
+              <Toggle on={s.active} onToggle={()=>update(i,{active:!s.active})}/>
+            </div>
+          </div>
+          {editing===i&&(
+            <div style={{marginTop:12,paddingTop:12,borderTop:`1px solid ${COLORS.cardBorder}`,display:"flex",gap:10}}>
+              <div style={{flex:1}}>
+                <label style={{color:COLORS.muted,fontSize:11}}>Start time</label>
+                <input type="time" value={s.time} onChange={e=>update(i,{time:e.target.value})} style={{...inputStyle,marginTop:4,padding:"6px 10px"}}/>
+              </div>
+              <div style={{flex:1}}>
+                <label style={{color:COLORS.muted,fontSize:11}}>Duration (min)</label>
+                <input type="number" min={10} max={240} value={s.duration} onChange={e=>update(i,{duration:+e.target.value})} style={{...inputStyle,marginTop:4,padding:"6px 10px"}}/>
+              </div>
+            </div>
+          )}
+        </Card>
+      ))}
+    </div>
+  );
+}
+
+// ─── Leaderboard ──────────────────────────────────────────────────
+function Leaderboard({ user, onBack }) {
+  const all=[
+    {name:user.name,xp:user.xp,streak:user.streak,subject:user.subject,avatar:"🧑‍🎓",isMe:true},
+    ...user.friends
+  ].sort((a,b)=>b.xp-a.xp);
+  const medals=["🥇","🥈","🥉"];
+
+  return (
+    <div style={{padding:"16px 14px 100px",maxWidth:480,margin:"0 auto"}}>
+      <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:18}}>
+        <Btn onClick={onBack} color="#1e293b" style={{color:COLORS.text}} small>←</Btn>
+        <h2 style={{color:COLORS.text,margin:0}}>🏆 Leaderboard</h2>
+      </div>
+      <div style={{display:"flex",alignItems:"flex-end",justifyContent:"center",gap:8,marginBottom:20,padding:"0 10px"}}>
+        {[all[1],all[0],all[2]].filter(Boolean).map((p,i)=>{
+          const heights=[100,130,80];
+          const rankIdxs=[1,0,2];
+          return (
+            <div key={i} style={{flex:1,textAlign:"center"}}>
+              <div style={{fontSize:24}}>{p.avatar}</div>
+              <div style={{color:p.isMe?COLORS.accent:COLORS.text,fontSize:11,fontWeight:700,marginBottom:4}}>{p.name}</div>
+              <div style={{height:heights[i],background:i===1?`linear-gradient(to top,${COLORS.accent},#fb923c)`:COLORS.surface,borderRadius:"10px 10px 0 0",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"flex-start",paddingTop:10}}>
+                <div style={{fontSize:20}}>{medals[rankIdxs[i]]||""}</div>
+                <div style={{color:i===1?"#000":COLORS.muted,fontSize:11,marginTop:4}}>{p.xp} XP</div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      {all.map((p,i)=>(
+        <Card key={i} style={{marginBottom:8,border:p.isMe?`1px solid ${COLORS.accent}`:`1px solid ${COLORS.cardBorder}`}}>
+          <div style={{display:"flex",alignItems:"center",gap:12}}>
+            <span style={{color:COLORS.muted,fontWeight:800,fontSize:16,width:28,textAlign:"center"}}>{medals[i]||`#${i+1}`}</span>
+            <Avatar emoji={p.avatar} size={38}/>
+            <div style={{flex:1,minWidth:0}}>
+              <div style={{color:p.isMe?COLORS.accent:COLORS.text,fontWeight:700}}>{p.name}{p.isMe?" (you)":""}</div>
+              <div style={{color:COLORS.muted,fontSize:11}}>{p.subject} · 🔥 {p.streak}</div>
+            </div>
+            <div style={{textAlign:"right",flexShrink:0}}>
+              <div style={{color:COLORS.accent,fontWeight:800}}>{p.xp}</div>
+              <div style={{color:COLORS.muted,fontSize:10}}>XP</div>
+            </div>
+          </div>
+        </Card>
+      ))}
+    </div>
+  );
+}
+
+// ─── Social ───────────────────────────────────────────────────────
+function Social({ user, onBack }) {
+  const [tab,setTab]=useState("friends");
+  const [search,setSearch]=useState("");
+  const suggested=[
+    {name:"Ngozi",avatar:"👩🏿‍🏫",subject:"Biology",xp:560,mutual:2},
+    {name:"Kwame",avatar:"👨🏾‍💻",subject:"Computer Science",xp:1100,mutual:1},
+    {name:"Zara",avatar:"👩🏽‍🔬",subject:"Chemistry",xp:780,mutual:3},
+    {name:"Tunde",avatar:"👨🏿‍🎓",subject:"Physics",xp:430,mutual:0},
+  ];
+
+  return (
+    <div style={{padding:"16px 14px 100px",maxWidth:480,margin:"0 auto"}}>
+      <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:18}}>
+        <Btn onClick={onBack} color="#1e293b" style={{color:COLORS.text}} small>←</Btn>
+        <h2 style={{color:COLORS.text,margin:0}}>👥 Social</h2>
+      </div>
+      <div style={{display:"flex",gap:6,marginBottom:16}}>
+        {["friends","discover","requests"].map(t=>(
+          <div key={t} onClick={()=>setTab(t)} style={{
+            padding:"7px 16px",borderRadius:20,cursor:"pointer",fontSize:13,fontWeight:600,
+            background:tab===t?COLORS.accent:"#1e293b",
+            color:tab===t?"#000":COLORS.muted,textTransform:"capitalize"
+          }}>{t}</div>
+        ))}
+      </div>
+      {tab==="friends"&&(
+        <>
+          <input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search friends..."
+            style={{...inputStyle,marginBottom:12}}/>
+          {user.friends.filter(f=>f.name.toLowerCase().includes(search.toLowerCase())).map((f,i)=>(
+            <Card key={i} style={{marginBottom:8}}>
+              <div style={{display:"flex",alignItems:"center",gap:10}}>
+                <Avatar emoji={f.avatar} size={44}/>
+                <div style={{flex:1,minWidth:0}}>
+                  <div style={{color:COLORS.text,fontWeight:700}}>{f.name}</div>
+                  <div style={{color:COLORS.muted,fontSize:12}}>📚 {f.subject}</div>
+                  <div style={{color:COLORS.muted,fontSize:11}}>🔥 {f.streak} streak · {f.xp} XP</div>
+                </div>
+                <div style={{display:"flex",flexDirection:"column",gap:6,flexShrink:0}}>
+                  <Btn color={COLORS.blue} small>Sprint</Btn>
+                  <Btn color="#1e293b" style={{color:COLORS.muted}} small>Profile</Btn>
+                </div>
+              </div>
+            </Card>
+          ))}
+        </>
+      )}
+      {tab==="discover"&&(
+        <>
+          <p style={{color:COLORS.muted,fontSize:13,marginBottom:12}}>People studying near you</p>
+          {suggested.map((p,i)=>(
+            <Card key={i} style={{marginBottom:8}}>
+              <div style={{display:"flex",alignItems:"center",gap:10}}>
+                <Avatar emoji={p.avatar} size={44}/>
+                <div style={{flex:1,minWidth:0}}>
+                  <div style={{color:COLORS.text,fontWeight:700}}>{p.name}</div>
+                  <div style={{color:COLORS.muted,fontSize:12}}>📚 {p.subject} · {p.xp} XP</div>
+                  <div style={{color:COLORS.muted,fontSize:11}}>{p.mutual} mutual friends</div>
+                </div>
+                <Btn color={COLORS.green} small>+ Add</Btn>
+              </div>
+            </Card>
+          ))}
+        </>
+      )}
+      {tab==="requests"&&(
+        <Card style={{textAlign:"center",opacity:0.6}}>
+          <div style={{fontSize:32,marginBottom:8}}>📬</div>
+          <p style={{color:COLORS.muted,fontSize:13}}>No friend requests yet. Share your profile to connect!</p>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+// ─── App ─────────────────────────────────────────────────────────
+export default function App() {
+  const [user,setUser]=useState(null);
+  const [screen,setScreen]=useState("dashboard");
+
+  const updateUser=patch=>setUser(u=>({...u,...patch}));
+  const nav=s=>setScreen(s);
+
+  const fontLink=<link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700;800&display=swap" rel="stylesheet"/>;
+
+  if(!user) return <>{fontLink}<div style={{fontFamily:"'Sora',sans-serif",background:COLORS.bg,minHeight:"100vh"}}><Onboarding onDone={data=>{setUser(data);setScreen("dashboard");}}/></div></>;
+
+  const SCREENS={
+    dashboard:<Dashboard user={user} nav={nav}/>,
+    session:<ReadingSession user={user} onDone={()=>nav("dashboard")} onUpdateUser={updateUser}/>,
+    sprint:<SprintScreen user={user} onBack={()=>nav("dashboard")} onUpdateUser={updateUser}/>,
+    ask:<AskAI user={user} onBack={()=>nav("dashboard")} onUpdateUser={updateUser}/>,
+    timetable:<Timetable user={user} onBack={()=>nav("dashboard")} onUpdateUser={updateUser}/>,
+    leaderboard:<Leaderboard user={user} onBack={()=>nav("dashboard")}/>,
+    social:<Social user={user} onBack={()=>nav("dashboard")}/>,
+  };
+
+  const NAV=[
+    {icon:"🏠",label:"Home",screen:"dashboard"},
+    {icon:"📖",label:"Study",screen:"session"},
+    {icon:"👥",label:"Sprint",screen:"sprint"},
+    {icon:"🤖",label:"AI Tutor",screen:"ask"},
+    {icon:"🌐",label:"Social",screen:"social"},
+  ];
+
+  return (
+    <>{fontLink}
+    <div style={{fontFamily:"'Sora',sans-serif",background:COLORS.bg,minHeight:"100vh",color:COLORS.text}}>
+      <div style={{position:"sticky",top:0,background:COLORS.bg+"ee",backdropFilter:"blur(12px)",borderBottom:`1px solid ${COLORS.cardBorder}`,padding:"10px 16px",display:"flex",alignItems:"center",justifyContent:"space-between",zIndex:100}}>
+        <span style={{fontWeight:800,fontSize:17,color:COLORS.accent}}>StudyQuest 📚</span>
+        <div style={{display:"flex",alignItems:"center",gap:10}}>
+          <span style={{color:COLORS.muted,fontSize:12}}>🔥 {user.streak}</span>
+          <div style={{background:COLORS.accent,color:"#000",fontWeight:800,fontSize:11,padding:"2px 8px",borderRadius:20}}>LVL {getLevel(user.xp)}</div>
+        </div>
+      </div>
+      {SCREENS[screen]||SCREENS.dashboard}
+      <div style={{position:"fixed",bottom:0,left:0,right:0,background:COLORS.card+"f0",backdropFilter:"blur(12px)",borderTop:`1px solid ${COLORS.cardBorder}`,display:"flex",justifyContent:"space-around",padding:"8px 0 16px",zIndex:100}}>
+        {NAV.map(item=>(
+          <div key={item.screen} onClick={()=>nav(item.screen)} style={{display:"flex",flexDirection:"column",alignItems:"center",gap:2,cursor:"pointer",padding:"4px 8px",borderRadius:10,background:screen===item.screen?COLORS.accentGlow:"transparent",transition:"background 0.2s"}}>
+            <span style={{fontSize:20}}>{item.icon}</span>
+            <span style={{fontSize:10,color:screen===item.screen?COLORS.accent:COLORS.muted}}>{item.label}</span>
+          </div>
+        ))}
+      </div>
+    </div></>
+  );
+}
